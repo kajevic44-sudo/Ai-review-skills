@@ -1,0 +1,110 @@
+
+# **phased-code-review — resumable multi‑phase deep code review skill**
+
+A Claude Code skill for structured, repeatable, and interruption‑proof analysis of large or multi‑component software systems.  
+Designed for scenarios where the user wants a full‑scale audit of an entire codebase, a complex subsystem, or a multi‑pass review that must survive token/session limits.
+
+The skill identifies technical, logical, security, concurrency, lifecycle, resource‑management, and cross‑file interaction issues across thousands of files — including Windows services, RPC/IPC components, daemons, libraries, and external integrations.
+
+---
+
+## **Core principle**
+
+**Persistent artifacts live on disk. In‑session context is disposable.**
+
+Every phase writes durable outputs to disk, allowing the review to resume at any point.  
+The orchestrator coordinates agents and parses their structured JSON output using scripts, but never loads full file dumps into context.
+
+---
+
+## **Overview of the 10‑phase workflow**
+
+Each phase ends with a checkpoint file:
+
+0. **Setup & inventory**  
+   Scripted enumeration of all source files + line counts → `00_inventory.json`.
+
+1. **Clustering**  
+   Group files by subsystem/component into ~15–60 clusters (5–10 files each).  
+   Include an **integration‑spine** cluster for cross‑file flows → `01_clusters.json`.
+
+2. **Known baseline**  
+   One‑line index of previously known issues → `02_known.md`.  
+   Injected into every agent to prevent duplicate reporting.
+
+3. **Distributed review (fan‑out)**  
+   Workflow `pipeline()`; one agent per cluster; strict JSON schema; run in waves of ~15–20 clusters.  
+   On interruption, use `resumeFromRunId` → `03_candidates.json`.
+
+4. **Adversarial verification**  
+   One verifier per candidate; keep only findings that are both real and new → `04_verified.json`.  
+   Rejected/duplicate findings → `04_rejected.json`.
+
+5. **Consolidation**  
+   Python script merges duplicates, sorts by severity, assigns IDs → `05_plan.json` + digest.
+
+6. **Drafting prose**  
+   One agent per group writes its own `out_X.md`.  
+   Agents write from verified findings only.  
+   Mandatory fallback: validate completeness and write missing groups manually.
+
+7. **Splicing into documentation**  
+   Backups first; scripted insertion with strict anchor checks; re‑read before writing; preserve formatting.
+
+8. **Deliverables (optional)**  
+   Generate PDFs/archives in scratch; verify textually.
+
+9. **Handoff**  
+   Update `HANDOFF.md` additively; append new findings to `02_known.md`.
+
+Full details, templates, schemas, and operational notes are in **`REVIEW_PLAYBOOK.md`**.
+
+---
+
+## **Structured JSON schemas**
+
+### **Review agent output**
+```json
+{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object",
+"properties":{"title":{"type":"string"},"file":{"type":"string"},"line":{"type":"integer"},
+"severity":{"enum":["critical","high","medium","low"]},
+"category":{"enum":["technical","logical","security","concurrency","lifecycle","resource-leak","error-handling","cross-file"]},
+"description":{"type":"string"},"failure_scenario":{"type":"string"},"cross_file":{"type":"string"}},
+"required":["title","file","line","severity","category","description","failure_scenario"]}}},"required":["findings"]}
+```
+
+### **Verification agent output**
+```json
+{"type":"object","properties":{"is_real":{"type":"boolean"},"is_new":{"type":"boolean"},
+"confidence":{"enum":["high","medium","low"]},"corrected_severity":{"enum":["critical","high","medium","low"]},
+"corrected_line":{"type":"integer"},"dup_of":{"type":"string"},"reasoning":{"type":"string"}},
+"required":["is_real","is_new","confidence","reasoning"]}
+```
+
+---
+
+## **Resume protocol**
+
+1. Read `HANDOFF.md` and `MANIFEST.md`.  
+2. Identify the first incomplete artifact (`00` → `09`).  
+3. Resume Workflow via `resumeFromRunId`.  
+4. Validate drafted groups; complete missing `out_*.md`.  
+5. Continue with the next phase.
+
+---
+
+## **Non‑negotiable rules**
+
+- **Fallback without agents is mandatory.**  
+  Agents may stop due to token limits; each writes a separate file so partial work survives.
+
+- **Always re‑read before writing.**  
+  Expect concurrent edits; resolve ID collisions by taking the next free number.
+
+- **Scripts handle deterministic tasks.**  
+  Agents are used only for reasoning (finding + verifying).
+
+- **Anchor‑assert “exactly once”** before every scripted splice.
+
+- **Checkpoint after every meaningful step.**  
+  Assume interruption can happen at any moment.
