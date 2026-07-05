@@ -1,0 +1,216 @@
+# **Phased Code Review Playbook — Resumable Deep Analysis for Any Codebase**
+
+A structured, multi‑phase method for reviewing large or highly modular software systems — including Windows services, RPC/IPC components, background daemons, libraries, and external integrations.  
+The approach is engineered to reliably uncover technical, logical, security, concurrency, lifecycle, resource‑management, and cross‑file interaction issues, while ensuring that progress is never lost due to session or token limits.
+
+**Core principle:**  
+**Persistent artifacts live on disk. In‑session context is disposable.**  
+Every phase produces durable files, allowing the review to resume at any point without repeating completed work.
+
+---
+
+## **0. Foundational Principles**
+
+1. **Disk as the single source of truth.**  
+   All inventories, clusters, findings, and drafts are stored as files. No large context is carried through the session.
+
+2. **Orchestrator delegates code reading.**  
+   The main loop launches agents and parses their JSON output using scripts. Only sub‑agents read the actual code.
+
+3. **Full resumability.**  
+   A manifest tracks completed steps. Restarting skips finished phases automatically.
+
+4. **Bounded work per step.**  
+   Each cluster or group is processed independently with its own checkpoint.
+
+5. **Fallback without agents.**  
+   If agents stop due to token limits, the main loop can finish remaining work using only on‑disk artifacts.
+
+6. **Deterministic tasks handled by scripts.**  
+   Merging, numbering, splicing, and table generation are done via Python scripts. Agents are used only for reasoning.
+
+**Artifact layout:**
+
+```
+00_inventory.json     file list + line counts
+01_clusters.json      subsystem clusters
+02_known.md           baseline of previously known issues
+03_candidates.json    raw findings from distributed review
+04_verified.json      confirmed new issues
+04_rejected.json      rejected or duplicate findings
+05_plan.json          consolidated, merged, numbered final list
+out_*.md              drafted prose sections
+backup_*.md           backups before splicing
+MANIFEST.md           progress tracker
+```
+
+---
+
+## **Phase 0 — Setup & Inventory**
+
+Create a scratch directory outside the repository and a `review/` directory for durable outputs.
+
+Generate an inventory using a script:  
+- enumerate all source files  
+- record line counts  
+- separate tests from production code  
+- store results in `00_inventory.json`
+
+> **Checkpoint:** `00_inventory.json`
+
+---
+
+## **Phase 1 — Clustering**
+
+Split the codebase into ~15–60 clusters, each small enough for a single agent to review in one pass.
+
+Cluster by subsystem (e.g., windows‑service, rpc‑ipc, external‑services, libraries, config, crypto, ui).
+
+Include a dedicated **integration‑spine** cluster to capture cross‑file contract and lifecycle issues.
+
+Clusters typically contain 5–10 files or ~2–4k lines.
+
+> **Checkpoint:** `01_clusters.json`
+
+---
+
+## **Phase 2 — Known Issues Baseline**
+
+Create `02_known.md` — a compact list of previously identified issues, one per line.
+
+This prevents re‑reporting.  
+After each review pass, append new findings.
+
+> **Checkpoint:** `02_known.md`
+
+---
+
+## **Phase 3 — Distributed Review (Fan‑Out)**
+
+Each cluster is reviewed by an agent that produces structured JSON output.
+
+Use Workflow pipelines:  
+- stage 1 → review  
+- stage 2 → verification (Phase 4)
+
+Always enforce a schema to ensure machine‑readable results.
+
+Run clusters in waves (e.g., 15–20 per Workflow call).  
+If interrupted, `resumeFromRunId` restores cached agents instantly.
+
+Limit findings per agent (~12) to keep output manageable.
+
+> **Checkpoint:** `03_candidates.json`
+
+---
+
+## **Phase 4 — Adversarial Verification**
+
+Each candidate finding is independently verified by a skeptical agent.
+
+The verifier re‑reads the actual code and checks:  
+- is the issue real?  
+- is it new?  
+- does it duplicate something in `02_known.md`?
+
+Only confirmed, new issues are kept.  
+Rejected or duplicate findings go to `04_rejected.json`.
+
+Optional: multiple verifiers per finding for higher confidence.
+
+> **Checkpoints:** `04_verified.json`, `04_rejected.json`
+
+---
+
+## **Phase 5 — Consolidation**
+
+A Python script merges duplicates, sorts findings by severity, assigns stable IDs, and produces a compact digest.
+
+This step is deterministic and does not use agents.
+
+> **Checkpoint:** `05_plan.json`
+
+---
+
+## **Phase 6 — Drafting Prose**
+
+Split findings into groups (~15–20 per group).  
+Each group is written by a separate agent into its own `out_X.md` file.
+
+Agents write prose based solely on verified findings — they do not re‑read code.
+
+If an agent stops mid‑write, partial output is still useful.  
+Missing groups are completed by the main loop using `05_plan.json`.
+
+> **Checkpoints:** `out_*.md`
+
+---
+
+## **Phase 7 — Splicing into Documentation**
+
+Insert drafted prose into target documents using scripts with strict safety checks:
+
+- create backups  
+- enforce “anchor appears exactly once” rules  
+- re‑read files before writing  
+- resolve ID collisions  
+- preserve formatting (LF/CRLF, table styles)
+
+> **Checkpoint:** updated documentation + backups
+
+---
+
+## **Phase 8 — Deliverables**
+
+Optionally generate PDFs or archives.
+
+Verify output textually (extract text, grep for IDs) rather than visually.
+
+Rebuild archives from final files.
+
+---
+
+## **Phase 9 — Handoff**
+
+Update `HANDOFF.md` with session notes.  
+Append new findings to `02_known.md`.
+
+This ensures the next pass only finds new issues.
+
+---
+
+## **Resume Protocol**
+
+On restart:
+
+1. Read `HANDOFF.md` and `MANIFEST.md`.  
+2. Identify the first incomplete artifact.  
+3. Resume Workflow via `resumeFromRunId`.  
+4. Validate drafted groups; complete missing ones.  
+5. Continue from the next phase.
+
+**Rule:** checkpoint after every meaningful step.
+
+---
+
+## **Gotchas**
+
+- Agents may stop due to token limits → fallback is mandatory.  
+- Expect concurrent edits → always re‑read before writing.  
+- Verification removes ~25% false/duplicate findings.  
+- Use schemas everywhere.  
+- Scripts handle deterministic tasks.  
+- Anchor‑assert before splicing.  
+- On Windows, preserve CRLF and avoid shadowing stdlib modules.
+
+---
+
+## **Scaling**
+
+For thousands of files:
+
+- cluster by component first  
+- run in waves  
+- maintain integration‑spine clusters  
+- grow `02_known.md` each wave  
+- tailor focus lines per subsystem (Windows service, RPC/IPC, external services, libraries, config)
